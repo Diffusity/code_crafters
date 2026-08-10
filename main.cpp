@@ -28,9 +28,9 @@ using namespace std;
 // ============================================
 
 enum class EventType {
-    FOOD_EATEN,
-    SNAKE_GREW,
-    GAME_OVER,
+    ITEM_COLLECTED,
+    KART_GREW,
+    RACE_OVER,
     SCORE_CHANGED,
     HIGH_SCORE_BEATEN
 };
@@ -83,23 +83,35 @@ public:
     
     // Gameplay settings
     int updateDelay;
-    int pointsPerFood;
+    int pointsPerItem;
     
     // Display settings
-    char snake1HeadChar;
-    char snake1BodyChar;
-    char snake2HeadChar;
-    char snake2BodyChar;
-    char foodChar;
+    char p1HeadChar;
+    char p1BodyChar;
+    char p2HeadChar;
+    char p2BodyChar;
+    char itemBoxChar;
     char wallChar;
     char emptyChar;
     
+    // ANSI Colors
+    string colorP1;
+    string colorP2;
+    string colorItemBox;
+    string colorWall;
+    string colorReset;
+    
     GameConfig() 
         : rows(20), cols(40), startingLength(3),
-          updateDelay(150), pointsPerFood(10),
-          snake1HeadChar('O'), snake1BodyChar('o'),
-          snake2HeadChar('X'), snake2BodyChar('x'),
-          foodChar('*'), wallChar('#'), emptyChar(' ') {}
+          updateDelay(150), pointsPerItem(10),
+          p1HeadChar('M'), p1BodyChar('m'),
+          p2HeadChar('L'), p2BodyChar('l'),
+          itemBoxChar('?'), wallChar('#'), emptyChar(' '),
+          colorP1("\033[31m"), // Red (Mario)
+          colorP2("\033[32m"), // Green (Luigi)
+          colorItemBox("\033[33m"), // Yellow
+          colorWall("\033[90m"), // Gray
+          colorReset("\033[0m") {}
 };
 
 // ============================================
@@ -242,6 +254,8 @@ public:
         originalFlags = fcntl(STDIN_FILENO, F_GETFL, 0);
         fcntl(STDIN_FILENO, F_SETFL, originalFlags | O_NONBLOCK);
 #endif
+// In windows we just use _kbhit and _getch so no special raw mode is needed to set up beyond default console properties
+// However, enabling ANSI colors requires a specific flag on windows 10+
 #ifdef _WIN32
         HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
         DWORD dwMode = 0;
@@ -312,7 +326,7 @@ public:
         // Title
         buffer << "\n";
         buffer << "  +===============================+\n";
-        buffer << "  |    SNAKE GAME MULTIPLAYER     |\n";
+        buffer << "  |       MARIO KART SNAKE        |\n";
         buffer << "  +===============================+\n\n";
         
         // Game board outline
@@ -338,15 +352,15 @@ public:
             buffer << "  +=========================================+\n";
             buffer << "  |  CONTROLS:                              |\n";
             buffer << "  |                                         |\n";
-            buffer << "  |  P1 (Snake 1)       : W, A, S, D        |\n";
-            buffer << "  |  P2 (Snake 2)       : Arrow Keys        |\n";
-            buffer << "  |  Food (*)           : Get Points & Grow |\n";
+            buffer << "  |  P1 (Mario - Red)   : W, A, S, D        |\n";
+            buffer << "  |  P2 (Luigi - Green) : Arrow Keys        |\n";
+            buffer << "  |  Item Boxes (?)     : Get Points & Grow |\n";
             buffer << "  |  Q                  : Quit Game         |\n";
             buffer << "  |                                         |\n";
-            buffer << "  |  Press ENTER to start the game...       |\n";
+            buffer << "  |  Press ENTER to start the race...       |\n";
             buffer << "  +=========================================+\n";
         } else {
-            buffer << "  P1: WASD  |  P2: Arrows  |  Q: Quit\n";
+            buffer << "  P1 (Mario): WASD  |  P2 (Luigi): Arrows  |  Q: Quit\n";
         }
         
         terminal.clearScreen();
@@ -363,8 +377,8 @@ public:
         auto state = game.getGameState();
         terminal.setCursorPosition(4, 0);
         ostringstream scoreBuffer;
-        scoreBuffer << "  P1-Score: " << setw(4) << state->score1 
-                    << "  |  P2-Score: " << setw(4) << state->score2 
+        scoreBuffer << "  " << config.colorP1 << "M-Score: " << setw(4) << state->score1 << config.colorReset 
+                    << "  |  " << config.colorP2 << "L-Score: " << setw(4) << state->score2 << config.colorReset 
                     << "  |  High: " << setw(4) << highScoreManager.getHighScore() << "  ";
         cout << scoreBuffer.str();
         cout.flush();
@@ -387,25 +401,29 @@ public:
                     case 0: // EMPTY
                         rowBuffer << config.emptyChar;
                         break;
-                    case 1: // SNAKE1
-                        if (!state->snake1.empty() && r == state->snake1.front().first && c == state->snake1.front().second) {
-                            rowBuffer << config.snake1HeadChar;
+                    case 1: // KART1
+                        rowBuffer << config.colorP1;
+                        if (!state->kart1.empty() && r == state->kart1.front().first && c == state->kart1.front().second) {
+                            rowBuffer << config.p1HeadChar;
                         } else {
-                            rowBuffer << config.snake1BodyChar;
+                            rowBuffer << config.p1BodyChar;
                         }
+                        rowBuffer << config.colorReset;
                         break;
-                    case 2: // SNAKE2
-                        if (!state->snake2.empty() && r == state->snake2.front().first && c == state->snake2.front().second) {
-                            rowBuffer << config.snake2HeadChar;
+                    case 2: // KART2
+                        rowBuffer << config.colorP2;
+                        if (!state->kart2.empty() && r == state->kart2.front().first && c == state->kart2.front().second) {
+                            rowBuffer << config.p2HeadChar;
                         } else {
-                            rowBuffer << config.snake2BodyChar;
+                            rowBuffer << config.p2BodyChar;
                         }
+                        rowBuffer << config.colorReset;
                         break;
-                    case 3: // FOOD
-                        rowBuffer << config.foodChar;
+                    case 3: // ITEMBOX
+                        rowBuffer << config.colorItemBox << config.itemBoxChar << config.colorReset;
                         break;
                     case 4: // WALL
-                        rowBuffer << config.wallChar;
+                        rowBuffer << config.colorWall << config.wallChar << config.colorReset;
                         break;
                     default:
                         rowBuffer << config.emptyChar;
@@ -424,20 +442,20 @@ public:
         ostringstream buffer;
         buffer << "\n";
         buffer << "  +=================================+\n";
-        buffer << "  |          GAME OVER!             |\n";
+        buffer << "  |          RACE OVER!             |\n";
         
         if (state->winner == 1) {
-            buffer << "  |  PLAYER 1 WINS!                 |\n";
+            buffer << "  |  " << config.colorP1 << "MARIO (P1) WINS!               " << config.colorReset << "|\n";
         } else if (state->winner == 2) {
-            buffer << "  |  PLAYER 2 WINS!                 |\n";
+            buffer << "  |  " << config.colorP2 << "LUIGI (P2) WINS!               " << config.colorReset << "|\n";
         } else {
             buffer << "  |           IT'S A TIE!           |\n";
         }
         
         buffer << "  |                                 |\n";
-        buffer << "  |   P1 Score: " << setw(4) << state->score1 << "                |\n";
-        buffer << "  |   P2 Score: " << setw(4) << state->score2 << "                |\n";
-        buffer << "  |   High Score: " << setw(4) << highScoreManager.getHighScore() << "              |\n";
+        buffer << "  |   Mario Score: " << setw(4) << state->score1 << "             |\n";
+        buffer << "  |   Luigi Score: " << setw(4) << state->score2 << "             |\n";
+        buffer << "  |   High Score:  " << setw(4) << highScoreManager.getHighScore() << "             |\n";
         
         int maxScore = max(state->score1, state->score2);
         if (highScoreManager.isNewHighScore(maxScore) && maxScore > 0) {
@@ -446,7 +464,7 @@ public:
         }
         
         buffer << "  |                                 |\n";
-        buffer << "  |   Press R to Play Again         |\n";
+        buffer << "  |   Press R to Race Again         |\n";
         buffer << "  |   Press Q to Quit               |\n";
         buffer << "  +=================================+\n";
         
@@ -571,8 +589,8 @@ public:
             config.rows,
             config.cols,
             config.startingLength,
-            config.pointsPerFood,
-            SnakeGameLogic::getDirectionRight()
+            config.pointsPerItem,
+            SnakeGameLogic::getDirectionRight() // Default won't matter as logic assigns start directions
         );
     }
     
@@ -681,7 +699,7 @@ public:
         terminal.clearScreen();
         terminal.showCursor();
         ostringstream exitBuffer;
-        exitBuffer << "\n  Thanks for playing Multiplayer Snake!\n\n";
+        exitBuffer << "\n  Thanks for playing Mario Kart Snake!\n\n";
         cout << exitBuffer.str();
         cout.flush();
     }

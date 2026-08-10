@@ -31,12 +31,12 @@ struct GameState {
     bool gameOver1;                  ///< Player 1 game over flag
     bool gameOver2;                  ///< Player 2 game over flag
     int winner;                      ///< 0 = none/tie, 1 = Player 1, 2 = Player 2
-    pair<int, int> food;             ///< Current Food position
-    bool foodExists;                 ///< Whether Food is present on the board
-    deque<pair<int, int>> snake1;    ///< Snake 1 body segments
-    deque<pair<int, int>> snake2;    ///< Snake 2 body segments
-    int snake1Length;                ///< Current length of snake 1
-    int snake2Length;                ///< Current length of snake 2
+    pair<int, int> itemBox;          ///< Current Item Box position
+    bool itemBoxExists;              ///< Whether Item Box is present on the board
+    deque<pair<int, int>> kart1;     ///< Kart 1 body segments
+    deque<pair<int, int>> kart2;     ///< Kart 2 body segments
+    int kart1Length;                 ///< Current length of kart 1
+    int kart2Length;                 ///< Current length of kart 2
 };
 
 // ============================================================================
@@ -69,9 +69,9 @@ enum Direction {
  */
 enum CellType { 
     EMPTY = 0, 
-    SNAKE1 = 1, 
-    SNAKE2 = 2,
-    FOOD = 3, 
+    KART1 = 1, 
+    KART2 = 2,
+    ITEMBOX = 3, 
     WALL = 4 
 };
 
@@ -128,11 +128,11 @@ public:
 };
 
 // ============================================================================
-// SNAKE MANAGEMENT
+// SNAKE (KART) MANAGEMENT
 // ============================================================================
 
 /**
- * @brief Manages the snake entity including movement, growth, and collision.
+ * @brief Manages the snake/kart entity including movement, growth, and collision.
  */
 class Snake {
 private:
@@ -141,7 +141,7 @@ private:
     int myCellType;
 
 public:
-    Snake() : growthPending(0), myCellType(SNAKE1) {}
+    Snake() : growthPending(0), myCellType(KART1) {}
     
     void setCellType(int type) {
         myCellType = type;
@@ -184,7 +184,7 @@ public:
         }
     }
     
-    // Specifically remove snake from board upon death
+    // Specifically remove kart from board upon death
     void clearFromBoard(Board& board) {
         for (auto& segment : body) {
             if (board.getCellType(segment.first, segment.second) == myCellType) {
@@ -219,7 +219,7 @@ public:
 };
 
 // ============================================================================
-// FOOD MANAGEMENT
+// FOOD (ITEM BOX) MANAGEMENT
 // ============================================================================
 
 class FoodManager {
@@ -242,7 +242,7 @@ public:
         uniform_int_distribution<int> dist(0, emptyCells.size() - 1);
         int idx = dist(rng);
         position = emptyCells[idx];
-        board.setCellType(position.first, position.second, FOOD);
+        board.setCellType(position.first, position.second, ITEMBOX);
         exists = true;
     }
 
@@ -271,7 +271,7 @@ public:
         return board.getCellType(pos.first, pos.second) == WALL;
     }
 
-    static bool isFood(pair<int, int> pos, const FoodManager& foodManager) {
+    static bool isItemBox(pair<int, int> pos, const FoodManager& foodManager) {
         return foodManager.isPresent() && pos == foodManager.getPosition();
     }
 };
@@ -353,7 +353,7 @@ public:
         atomic_store(&currentState, static_pointer_cast<const GameState>(writeBuffer));
     }
 
-    void publish(const Board& board, const Snake& snake1, const Snake& snake2, const FoodManager& foodManager, 
+    void publish(const Board& board, const Snake& kart1, const Snake& kart2, const FoodManager& foodManager, 
                  int score1, int score2, bool gameOver1, bool gameOver2, int winner) {
         writeBuffer->rows = board.getRows();
         writeBuffer->cols = board.getCols();
@@ -362,12 +362,12 @@ public:
         writeBuffer->gameOver1 = gameOver1;
         writeBuffer->gameOver2 = gameOver2;
         writeBuffer->winner = winner;
-        writeBuffer->food = foodManager.getPosition();
-        writeBuffer->foodExists = foodManager.isPresent();
-        writeBuffer->snake1 = snake1.getBody();
-        writeBuffer->snake2 = snake2.getBody();
-        writeBuffer->snake1Length = snake1.getLength();
-        writeBuffer->snake2Length = snake2.getLength();
+        writeBuffer->itemBox = foodManager.getPosition();
+        writeBuffer->itemBoxExists = foodManager.isPresent();
+        writeBuffer->kart1 = kart1.getBody();
+        writeBuffer->kart2 = kart2.getBody();
+        writeBuffer->kart1Length = kart1.getLength();
+        writeBuffer->kart2Length = kart2.getLength();
         writeBuffer->board = board.getGrid();
         
         atomic_store(&currentState, static_pointer_cast<const GameState>(writeBuffer));
@@ -386,8 +386,8 @@ public:
 class SnakeGameLogic {
 private:
     Board board;
-    Snake snake1;
-    Snake snake2;
+    Snake kart1;
+    Snake kart2;
     FoodManager foodManager;
     DirectionController dirController1;
     DirectionController dirController2;
@@ -411,8 +411,8 @@ public:
     SnakeGameLogic() : foodManager(rng), score1(0), score2(0), pointsPerFood(10), gameOver1(false), gameOver2(false), winner(0) {
         auto seed = chrono::high_resolution_clock::now().time_since_epoch().count();
         rng.seed(static_cast<unsigned int>(seed));
-        snake1.setCellType(SNAKE1);
-        snake2.setCellType(SNAKE2);
+        kart1.setCellType(KART1);
+        kart2.setCellType(KART2);
     }
 
     void initializeBoard(int rows, int cols, int startingLength, 
@@ -431,11 +431,11 @@ public:
         pair<int, int> startPos1 = {rows / 4, cols / 4};
         pair<int, int> startPos2 = {rows * 3 / 4, cols * 3 / 4};
         
-        snake1.initialize(startPos1, startingLength, RIGHT, board);
-        snake2.initialize(startPos2, startingLength, LEFT, board);
+        kart1.initialize(startPos1, startingLength, RIGHT, board);
+        kart2.initialize(startPos2, startingLength, LEFT, board);
         
         foodManager.placeRandom(board);
-        statePublisher.publish(board, snake1, snake2, foodManager, score1, score2, gameOver1, gameOver2, winner);
+        statePublisher.publish(board, kart1, kart2, foodManager, score1, score2, gameOver1, gameOver2, winner);
     }
 
     void setDirection1(Direction newDir) { dirController1.setInput(newDir); }
@@ -452,8 +452,8 @@ public:
         pair<int, int> newHead1 = {-1, -1};
         pair<int, int> newHead2 = {-1, -1};
         
-        if (!gameOver1) newHead1 = dirController1.getNextPosition(snake1.getHead());
-        if (!gameOver2) newHead2 = dirController2.getNextPosition(snake2.getHead());
+        if (!gameOver1) newHead1 = dirController1.getNextPosition(kart1.getHead());
+        if (!gameOver2) newHead2 = dirController2.getNextPosition(kart2.getHead());
         
         bool justDied1 = false;
         bool justDied2 = false;
@@ -462,7 +462,7 @@ public:
         if (!gameOver1) {
             if (CollisionDetector::isOutOfBounds(newHead1, board) || 
                 CollisionDetector::isWall(newHead1, board) || 
-                snake1.checkSelfCollision(newHead1)) {
+                kart1.checkSelfCollision(newHead1)) {
                 justDied1 = true;
                 if (!gameOver2 && !justDied2) {
                     winner = 2; // default to P2
@@ -473,7 +473,7 @@ public:
         if (!gameOver2) {
             if (CollisionDetector::isOutOfBounds(newHead2, board) || 
                 CollisionDetector::isWall(newHead2, board) || 
-                snake2.checkSelfCollision(newHead2)) {
+                kart2.checkSelfCollision(newHead2)) {
                 justDied2 = true;
                 if (!gameOver1 && !justDied1) {
                     winner = 1; // default to P1
@@ -492,10 +492,10 @@ public:
         
         // 3. Check cross collisions (head to body)
         if (!gameOver1 && !justDied1 && !gameOver2 && !justDied2) {
-            bool s1HitsS2 = snake2.checkOtherCollision(newHead1);
-            bool s2HitsS1 = snake1.checkOtherCollision(newHead2);
+            bool k1HitsK2 = kart2.checkOtherCollision(newHead1);
+            bool k2HitsK1 = kart1.checkOtherCollision(newHead2);
             
-            if (s1HitsS2 || s2HitsS1) {
+            if (k1HitsK2 || k2HitsK1) {
                 justDied1 = true;
                 justDied2 = true;
                 evaluateWinner();
@@ -504,11 +504,11 @@ public:
         
         if (justDied1) {
             gameOver1 = true;
-            snake1.clearFromBoard(board);
+            kart1.clearFromBoard(board);
         }
         if (justDied2) {
             gameOver2 = true;
-            snake2.clearFromBoard(board);
+            kart2.clearFromBoard(board);
         }
         
         // Evaluate winner properly if both died simultaneously and we haven't set winner yet
@@ -518,36 +518,36 @@ public:
 
         // Handle food for survivors
         if (!gameOver1 && !justDied1) {
-            if (CollisionDetector::isFood(newHead1, foodManager)) {
-                snake1.grow();
+            if (CollisionDetector::isItemBox(newHead1, foodManager)) {
+                kart1.grow();
                 score1 += pointsPerFood;
                 foodManager.remove(board);
             }
-            snake1.move(newHead1, board);
+            kart1.move(newHead1, board);
         }
         
         if (!gameOver2 && !justDied2) {
-            if (CollisionDetector::isFood(newHead2, foodManager)) {
-                snake2.grow();
+            if (CollisionDetector::isItemBox(newHead2, foodManager)) {
+                kart2.grow();
                 score2 += pointsPerFood;
                 foodManager.remove(board);
             }
-            snake2.move(newHead2, board);
+            kart2.move(newHead2, board);
         }
         
         if (!foodManager.isPresent() && (!gameOver1 || !gameOver2)) {
             foodManager.placeRandom(board);
         }
         
-        if (!foodManager.isPresent() && !snake1.hasPendingGrowth() && !snake2.hasPendingGrowth()) {
+        if (!foodManager.isPresent() && !kart1.hasPendingGrowth() && !kart2.hasPendingGrowth()) {
             gameOver1 = true;
             gameOver2 = true;
             evaluateWinner();
-            statePublisher.publish(board, snake1, snake2, foodManager, score1, score2, gameOver1, gameOver2, winner);
+            statePublisher.publish(board, kart1, kart2, foodManager, score1, score2, gameOver1, gameOver2, winner);
             return false;
         }
         
-        statePublisher.publish(board, snake1, snake2, foodManager, score1, score2, gameOver1, gameOver2, winner);
+        statePublisher.publish(board, kart1, kart2, foodManager, score1, score2, gameOver1, gameOver2, winner);
         return !(gameOver1 && gameOver2);
     }
 
@@ -555,6 +555,7 @@ public:
     int getRows() const { return statePublisher.getState()->rows; }
     int getCols() const { return statePublisher.getState()->cols; }
     
+    // For Mario Kart
     static Direction getDirectionUp() { return UP; }
     static Direction getDirectionDown() { return DOWN; }
     static Direction getDirectionLeft() { return LEFT; }
