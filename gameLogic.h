@@ -22,17 +22,6 @@ using namespace std;
  * shared_ptr with proper memory ordering. All fields are copied from
  * the game logic state during publishing.
  */
-struct GameState {
-    vector<vector<int>> board;      ///< 2D grid representing the game board
-    int rows;                        ///< Number of rows in the board
-    int cols;                        ///< Number of columns in the board
-    int score;                       ///< Current game score
-    bool gameOver;                   ///< Game over flag
-    pair<int, int> food;            ///< Current food position
-    bool foodExists;                 ///< Whether food is present on the board
-    deque<pair<int, int>> snake;    ///< Snake body segments
-    int snakeLength;                 ///< Current length of the snake
-};
 
 // ============================================================================
 // FORWARD DECLARATIONS
@@ -59,18 +48,33 @@ enum Direction {
     NONE = 4 
 };
 
+// The number of snakes in the game is decided here and nowhere else.
+constexpr int SNAKE_COUNT = 2;
+
 /**
  * @brief Represents different types of cells on the game board.
+ * Snake i occupies cell value i + 1; FOOD and WALL follow the last snake.
  */
 enum CellType { 
     EMPTY = 0, 
-    SNAKE = 1, 
-    FOOD = 2, 
-    WALL = 3 
+    SNAKE1 = 1, 
+    SNAKE2 = 2,
+    FOOD = SNAKE_COUNT + 1, 
+    WALL = SNAKE_COUNT + 2 
 };
 
-// The number of snakes in the game is decided here and nowhere else.
-constexpr int SNAKE_COUNT = 1;
+struct GameState {
+    vector<vector<int>> board;      ///< 2D grid representing the game board
+    int rows;                        ///< Number of rows in the board
+    int cols;                        ///< Number of columns in the board
+    vector<int> scores;              ///< Score per snake
+    vector<bool> gameOvers;          ///< Game-over flag per snake
+    int winner;                      ///< 0 = none/tie, 1 = Player 1, 2 = Player 2
+    pair<int, int> food;            ///< Current food position
+    bool foodExists;                 ///< Whether food is present on the board
+    vector<deque<pair<int, int>>> snakes;  ///< Body segments per snake
+    vector<int> lengths;             ///< Length per snake
+};
 
 // ============================================================================
 // BOARD MANAGEMENT
@@ -170,9 +174,14 @@ class Snake {
 private:
     deque<pair<int, int>> body;
     int growthPending;
+    int myCellType;
 
 public:
-    Snake() : growthPending(0) {}
+    Snake() : growthPending(0), myCellType(SNAKE1) {}
+
+    void setCellType(int type) {
+        myCellType = type;
+    }
 
     /**
      * @brief Initializes the snake at a starting position.
@@ -201,7 +210,7 @@ public:
             }
             
             body.push_back({r, c});
-            board.setCellType(r, c, SNAKE);
+            board.setCellType(r, c, myCellType);
         }
     }
 
@@ -212,7 +221,7 @@ public:
      */
     void move(pair<int, int> newHead, Board& board) {
         body.push_front(newHead);
-        board.setCellType(newHead.first, newHead.second, SNAKE);
+        board.setCellType(newHead.first, newHead.second, myCellType);
         
         if (growthPending > 0) {
             growthPending--;
@@ -231,6 +240,16 @@ public:
         growthPending += amount;
     }
 
+    // Remove the snake from the board upon death
+    void clearFromBoard(Board& board) {
+        for (auto& segment : body) {
+            if (board.getCellType(segment.first, segment.second) == myCellType) {
+                board.setCellType(segment.first, segment.second, EMPTY);
+            }
+        }
+        body.clear();
+    }
+
     /**
      * @brief Checks if a position collides with the snake body.
      * @param pos Position to check
@@ -243,7 +262,15 @@ public:
         return false;
     }
 
-    pair<int, int> getHead() const { return body.front(); }
+    // Collision with ANY part of this snake, head included
+    bool checkOtherCollision(pair<int, int> pos) const {
+        for (size_t i = 0; i < body.size(); i++) {
+            if (body[i] == pos) return true;
+        }
+        return false;
+    }
+
+    pair<int, int> getHead() const { return body.empty() ? pair<int,int>{-1,-1} : body.front(); }
     const deque<pair<int, int>>& getBody() const { return body; }
     size_t getLength() const { return body.size(); }
     bool hasPendingGrowth() const { return growthPending > 0; }
@@ -463,16 +490,21 @@ public:
      * @param score Current score
      * @param gameOver Game over flag
      */
-    void publish(const Board& board, const Snake& snake, const FoodManager& foodManager, 
-                 int score, bool gameOver) {
+    void publish(const Board& board, const vector<Snake>& snakes, const FoodManager& foodManager,
+                 const vector<int>& scores, const vector<bool>& gameOvers, int winner) {
         writeBuffer->rows = board.getRows();
         writeBuffer->cols = board.getCols();
-        writeBuffer->score = score;
-        writeBuffer->gameOver = gameOver;
+        writeBuffer->scores = scores;
+        writeBuffer->gameOvers = gameOvers;
+        writeBuffer->winner = winner;
         writeBuffer->food = foodManager.getPosition();
         writeBuffer->foodExists = foodManager.isPresent();
-        writeBuffer->snake = snake.getBody();
-        writeBuffer->snakeLength = snake.getLength();
+        writeBuffer->snakes.resize(snakes.size());
+        writeBuffer->lengths.resize(snakes.size());
+        for (size_t i = 0; i < snakes.size(); i++) {
+            writeBuffer->snakes[i] = snakes[i].getBody();
+            writeBuffer->lengths[i] = static_cast<int>(snakes[i].getLength());
+        }
         writeBuffer->board = board.getGrid();
         
         // Atomic swap with memory_order_release ensures visibility
@@ -512,12 +544,17 @@ private:
     vector<int> scores;
     int pointsPerFood;
     vector<bool> gameOvers;
+    int winner;
 
 public:
     SnakeGameLogic() : snakes(SNAKE_COUNT), foodManager(rng), controllers(SNAKE_COUNT),
-                       scores(SNAKE_COUNT, 0), pointsPerFood(10), gameOvers(SNAKE_COUNT, false) {
+                       scores(SNAKE_COUNT, 0), pointsPerFood(10), gameOvers(SNAKE_COUNT, false),
+                       winner(0) {
         auto seed = chrono::high_resolution_clock::now().time_since_epoch().count();
         rng.seed(static_cast<unsigned int>(seed));
+        for (int i = 0; i < SNAKE_COUNT; i++) {
+            snakes[i].setCellType(static_cast<int>(SNAKE1) + i);
+        }
     }
 
     /**
@@ -533,13 +570,25 @@ public:
         this->pointsPerFood = pointsPerFood;
         scores.assign(SNAKE_COUNT, 0);
         gameOvers.assign(SNAKE_COUNT, false);
+        winner = 0;
         
         board.initialize(rows, cols);
         
-        pair<int, int> startPos = {rows / 2, cols / 2};
         for (int i = 0; i < SNAKE_COUNT; i++) {
-            controllers[i].initialize(initialDirection);
-            snakes[i].initialize(startPos, startingLength, initialDirection, board);
+            pair<int, int> startPos;
+            Direction startDir;
+            if (i == 0) {
+                startPos = {rows / 4, cols / 4};
+                startDir = RIGHT;
+            } else if (i == 1) {
+                startPos = {rows * 3 / 4, cols * 3 / 4};
+                startDir = LEFT;
+            } else {
+                startPos = {rows / 2, cols / 2};
+                startDir = initialDirection;
+            }
+            controllers[i].initialize(startDir);
+            snakes[i].initialize(startPos, startingLength, startDir, board);
         }
         
         foodManager.placeRandom(board);
@@ -547,11 +596,14 @@ public:
     }
 
     /**
-     * @brief Sets the snake direction (thread-safe input).
+     * @brief Sets one snake's direction (thread-safe input).
+     * @param playerIndex Which snake to steer
      * @param newDir Direction to move
      */
-    void setDirection(Direction newDir) {
-        controllers[0].setInput(newDir);
+    void setDirection(int playerIndex, Direction newDir) {
+        if (playerIndex >= 0 && playerIndex < SNAKE_COUNT) {
+            controllers[playerIndex].setInput(newDir);
+        }
     }
 
 private:
@@ -562,6 +614,10 @@ private:
         return true;
     }
 
+    bool anyAlive() const {
+        return !allDead();
+    }
+
     bool anyPendingGrowth() const {
         for (int i = 0; i < SNAKE_COUNT; i++) {
             if (snakes[i].hasPendingGrowth()) return true;
@@ -569,8 +625,23 @@ private:
         return false;
     }
 
+    // Higher score wins; equal scores are a tie (winner stays 0)
+    void evaluateWinner() {
+        int bestIdx = 0;
+        bool tie = false;
+        for (int i = 1; i < SNAKE_COUNT; i++) {
+            if (scores[i] > scores[bestIdx]) {
+                bestIdx = i;
+                tie = false;
+            } else if (scores[i] == scores[bestIdx]) {
+                tie = true;
+            }
+        }
+        winner = tie ? 0 : bestIdx + 1;
+    }
+
     void publishState() {
-        statePublisher.publish(board, snakes[0], foodManager, scores[0], gameOvers[0]);
+        statePublisher.publish(board, snakes, foodManager, scores, gameOvers, winner);
     }
 
 public:
@@ -597,17 +668,63 @@ public:
             }
         }
         
+        vector<bool> justDied(SNAKE_COUNT, false);
+        
+        // 1. Environment and self collisions
         for (int i = 0; i < SNAKE_COUNT; i++) {
             if (gameOvers[i]) continue;
             if (CollisionDetector::isOutOfBounds(newHeads[i], board) ||
                 CollisionDetector::isWall(newHeads[i], board) ||
                 snakes[i].checkSelfCollision(newHeads[i])) {
-                gameOvers[i] = true;
+                justDied[i] = true;
+                // A snake that dies on its own leaves its opponent the win
+                for (int j = 0; j < SNAKE_COUNT; j++) {
+                    if (j != i && !gameOvers[j] && !justDied[j]) {
+                        winner = j + 1;
+                    }
+                }
+            }
+        }
+        
+        // 2. Head-to-head collisions
+        for (int i = 0; i < SNAKE_COUNT; i++) {
+            for (int j = i + 1; j < SNAKE_COUNT; j++) {
+                if (!gameOvers[i] && !gameOvers[j] && !justDied[i] && !justDied[j]
+                    && newHeads[i] == newHeads[j]) {
+                    justDied[i] = true;
+                    justDied[j] = true;
+                    evaluateWinner();
+                }
+            }
+        }
+        
+        // 3. Cross collisions: a head running into the other snake's body
+        for (int i = 0; i < SNAKE_COUNT; i++) {
+            for (int j = 0; j < SNAKE_COUNT; j++) {
+                if (i == j || gameOvers[i] || gameOvers[j] || justDied[i] || justDied[j]) continue;
+                bool s_i_hits_s_j = snakes[j].checkOtherCollision(newHeads[i]);
+                bool s_j_hits_s_i = snakes[i].checkOtherCollision(newHeads[j]);
+                if (s_i_hits_s_j || s_j_hits_s_i) {
+                    justDied[i] = true;
+                    justDied[j] = true;
+                    evaluateWinner();
+                }
             }
         }
         
         for (int i = 0; i < SNAKE_COUNT; i++) {
-            if (gameOvers[i]) continue;
+            if (justDied[i]) {
+                gameOvers[i] = true;
+                snakes[i].clearFromBoard(board);
+            }
+        }
+        
+        if (allDead() && winner == 0) {
+            evaluateWinner();
+        }
+        
+        for (int i = 0; i < SNAKE_COUNT; i++) {
+            if (gameOvers[i] || justDied[i]) continue;
             
             if (CollisionDetector::isFood(newHeads[i], foodManager)) {
                 snakes[i].grow();
@@ -618,7 +735,7 @@ public:
             snakes[i].move(newHeads[i], board);
         }
         
-        if (!foodManager.isPresent()) {
+        if (!foodManager.isPresent() && anyAlive()) {
             foodManager.placeRandom(board);
         }
         
@@ -627,6 +744,7 @@ public:
             for (int i = 0; i < SNAKE_COUNT; i++) {
                 gameOvers[i] = true;
             }
+            evaluateWinner();
             publishState();
             return false;
         }
@@ -651,39 +769,6 @@ public:
     int getCols() const {
         auto state = statePublisher.getState();
         return state->cols;
-    }
-
-    int getScore() const {
-        auto state = statePublisher.getState();
-        return state->score;
-    }
-
-    bool isGameOver() const {
-        auto state = statePublisher.getState();
-        return state->gameOver;
-    }
-
-    int getCellType(int r, int c) const {
-        auto state = statePublisher.getState();
-        if (r >= 0 && r < state->rows && c >= 0 && c < state->cols) {
-            return state->board[r][c];
-        }
-        return WALL;
-    }
-
-    /**
-     * @brief Converts cell type to display character.
-     * @param cellType Type of cell
-     * @return Character representing the cell
-     */
-    char renderSymbol(int cellType) const {
-        switch(cellType) {
-            case EMPTY: return ' ';
-            case SNAKE: return 'O';
-            case FOOD:  return '*';
-            case WALL:  return '#';
-        }
-        return ' ';
     }
 
     // Static direction accessors
