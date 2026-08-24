@@ -69,6 +69,9 @@ enum CellType {
     WALL = 3 
 };
 
+// The number of snakes in the game is decided here and nowhere else.
+constexpr int SNAKE_COUNT = 1;
+
 // ============================================================================
 // BOARD MANAGEMENT
 // ============================================================================
@@ -500,18 +503,19 @@ public:
 class SnakeGameLogic {
 private:
     Board board;
-    Snake snake;
+    vector<Snake> snakes;
     FoodManager foodManager;
-    DirectionController directionController;
+    vector<DirectionController> controllers;
     StatePublisher statePublisher;
     
     mt19937 rng;
-    int score;
+    vector<int> scores;
     int pointsPerFood;
-    bool gameOver;
+    vector<bool> gameOvers;
 
 public:
-    SnakeGameLogic() : foodManager(rng), score(0), pointsPerFood(10), gameOver(false) {
+    SnakeGameLogic() : snakes(SNAKE_COUNT), foodManager(rng), controllers(SNAKE_COUNT),
+                       scores(SNAKE_COUNT, 0), pointsPerFood(10), gameOvers(SNAKE_COUNT, false) {
         auto seed = chrono::high_resolution_clock::now().time_since_epoch().count();
         rng.seed(static_cast<unsigned int>(seed));
     }
@@ -527,17 +531,19 @@ public:
     void initializeBoard(int rows, int cols, int startingLength, 
                         int pointsPerFood, Direction initialDirection) {
         this->pointsPerFood = pointsPerFood;
-        score = 0;
-        gameOver = false;
+        scores.assign(SNAKE_COUNT, 0);
+        gameOvers.assign(SNAKE_COUNT, false);
         
         board.initialize(rows, cols);
-        directionController.initialize(initialDirection);
         
         pair<int, int> startPos = {rows / 2, cols / 2};
-        snake.initialize(startPos, startingLength, initialDirection, board);
+        for (int i = 0; i < SNAKE_COUNT; i++) {
+            controllers[i].initialize(initialDirection);
+            snakes[i].initialize(startPos, startingLength, initialDirection, board);
+        }
         
         foodManager.placeRandom(board);
-        statePublisher.publish(board, snake, foodManager, score, gameOver);
+        publishState();
     }
 
     /**
@@ -545,68 +551,88 @@ public:
      * @param newDir Direction to move
      */
     void setDirection(Direction newDir) {
-        directionController.setInput(newDir);
+        controllers[0].setInput(newDir);
     }
 
+private:
+    bool allDead() const {
+        for (int i = 0; i < SNAKE_COUNT; i++) {
+            if (!gameOvers[i]) return false;
+        }
+        return true;
+    }
+
+    bool anyPendingGrowth() const {
+        for (int i = 0; i < SNAKE_COUNT; i++) {
+            if (snakes[i].hasPendingGrowth()) return true;
+        }
+        return false;
+    }
+
+    void publishState() {
+        statePublisher.publish(board, snakes[0], foodManager, scores[0], gameOvers[0]);
+    }
+
+public:
     /**
      * @brief Updates the game state by one tick.
      * @return True if game continues, false if game over
      */
     bool update() {
-        if (gameOver) {
+        if (allDead()) {
             return false;
         }
         
-        // Process direction input
-        directionController.processInput();
-        
-        // Calculate next position
-        pair<int, int> newHead = directionController.getNextPosition(snake.getHead());
-        
-        // Check collisions
-        if (CollisionDetector::isOutOfBounds(newHead, board)) {
-            gameOver = true;
-            statePublisher.publish(board, snake, foodManager, score, gameOver);
-            return false;
+        for (int i = 0; i < SNAKE_COUNT; i++) {
+            if (!gameOvers[i]) {
+                controllers[i].processInput();
+            }
         }
         
-        if (CollisionDetector::isWall(newHead, board)) {
-            gameOver = true;
-            statePublisher.publish(board, snake, foodManager, score, gameOver);
-            return false;
+        vector<pair<int, int>> newHeads(SNAKE_COUNT);
+        for (int i = 0; i < SNAKE_COUNT; i++) {
+            newHeads[i] = {-1, -1};
+            if (!gameOvers[i]) {
+                newHeads[i] = controllers[i].getNextPosition(snakes[i].getHead());
+            }
         }
         
-        if (snake.checkSelfCollision(newHead)) {
-            gameOver = true;
-            statePublisher.publish(board, snake, foodManager, score, gameOver);
-            return false;
+        for (int i = 0; i < SNAKE_COUNT; i++) {
+            if (gameOvers[i]) continue;
+            if (CollisionDetector::isOutOfBounds(newHeads[i], board) ||
+                CollisionDetector::isWall(newHeads[i], board) ||
+                snakes[i].checkSelfCollision(newHeads[i])) {
+                gameOvers[i] = true;
+            }
         }
         
-        // Handle food collision
-        if (CollisionDetector::isFood(newHead, foodManager)) {
-            snake.grow();
-            score += pointsPerFood;
-            foodManager.remove(board);
+        for (int i = 0; i < SNAKE_COUNT; i++) {
+            if (gameOvers[i]) continue;
+            
+            if (CollisionDetector::isFood(newHeads[i], foodManager)) {
+                snakes[i].grow();
+                scores[i] += pointsPerFood;
+                foodManager.remove(board);
+            }
+            
+            snakes[i].move(newHeads[i], board);
         }
         
-        // Move snake
-        snake.move(newHead, board);
-        
-        // Place new food if needed
         if (!foodManager.isPresent()) {
             foodManager.placeRandom(board);
         }
         
         // Check win condition (board full)
-        if (!foodManager.isPresent() && !snake.hasPendingGrowth()) {
-            gameOver = true;
-            statePublisher.publish(board, snake, foodManager, score, gameOver);
+        if (!foodManager.isPresent() && !anyPendingGrowth()) {
+            for (int i = 0; i < SNAKE_COUNT; i++) {
+                gameOvers[i] = true;
+            }
+            publishState();
             return false;
         }
         
-        // Publish updated state
-        statePublisher.publish(board, snake, foodManager, score, gameOver);
-        return true;
+        publishState();
+        return !allDead();
     }
 
     // ========================================================================
